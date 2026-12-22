@@ -7,7 +7,8 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
 @SpringBootApplication(scanBasePackages = {
         "com.manacommunity.api",
-        "com.manacommunity.common.security"
+        "com.manacommunity.common.security",
+        "com.manacommunity.common.audit"
 })
 @EntityScan(basePackages = {
         "com.manacommunity.api",

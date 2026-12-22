@@ -96,6 +96,19 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- Hibernate Envers -->
+        <dependency>
+            <groupId>org.hibernate.orm</groupId>
+            <artifactId>hibernate-envers</artifactId>
+        </dependency>
+
+        <!-- Razorpay Java SDK -->
+        <dependency>
+            <groupId>com.razorpay</groupId>
+            <artifactId>razorpay-java</artifactId>
+            <version>1.4.10</version>
+        </dependency>
+
         <!-- Mana Community Common -->
         <dependency>
             <groupId>com.manacommunity</groupId>

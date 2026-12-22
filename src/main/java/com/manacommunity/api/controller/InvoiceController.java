@@ -6,12 +6,14 @@ import com.manacommunity.api.model.VendorInvoice;
 import com.manacommunity.api.service.InvoiceService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
 @RestController
 @RequestMapping({"/api/inventory/expenses", "/api/asset-finance/invoices"})
+@PreAuthorize("hasAnyRole('ADMIN','COMMUNITY_ADMIN','SUPER_ADMIN','FINANCE_ADMIN')")
 public class InvoiceController {
 
     @Autowired
