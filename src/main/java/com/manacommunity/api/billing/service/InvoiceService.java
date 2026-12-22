@@ -1,5 +1,6 @@
 package com.manacommunity.api.billing.service;
 
+import com.manacommunity.common.exception.UnauthorizedActionException;
 import com.manacommunity.api.billing.dto.CommunityInvoiceDto;
 import com.manacommunity.api.billing.dto.InvoiceItemDto;
 import com.manacommunity.api.billing.enums.InvoiceStatus;
@@ -24,9 +25,16 @@ public class InvoiceService {
     private final CommunityInvoiceRepository invoiceRepository;
     private final CommunityInvoiceItemRepository itemRepository;
 
-    public CommunityInvoiceDto getInvoiceByNumber(String invoiceNumber) {
+    public CommunityInvoiceDto getInvoiceByNumber(String invoiceNumber, Long communityId, Long actorUserId, boolean isSuperAdmin) {
         CommunityInvoice inv = invoiceRepository.findByInvoiceNumber(invoiceNumber)
                 .orElseThrow(() -> new IllegalArgumentException("Invoice not found: " + invoiceNumber));
+        if (!isSuperAdmin) {
+            boolean sameCommunity = communityId != null && communityId.equals(inv.getCommunityId());
+            boolean isResponsibleParty = actorUserId != null && actorUserId.equals(inv.getResponsiblePartyId());
+            if (!sameCommunity && !isResponsibleParty) {
+                throw new UnauthorizedActionException("Access denied: invoice belongs to another community");
+            }
+        }
         return mapInvoice(inv);
     }
 
@@ -41,9 +49,13 @@ public class InvoiceService {
     }
 
     @Transactional
-    public CommunityInvoiceDto applyAdjustment(Long invoiceId, BigDecimal adjustmentAmount, String reason) {
+    public CommunityInvoiceDto applyAdjustment(Long invoiceId, BigDecimal adjustmentAmount, String reason,
+                                               Long communityId, boolean isSuperAdmin) {
         CommunityInvoice inv = invoiceRepository.findById(invoiceId)
                 .orElseThrow(() -> new IllegalArgumentException("Invoice not found: " + invoiceId));
+        if (!isSuperAdmin && (communityId == null || !communityId.equals(inv.getCommunityId()))) {
+            throw new UnauthorizedActionException("Access denied: invoice belongs to another community");
+        }
 
         inv.setAdjustmentAmount(adjustmentAmount);
         inv.setTotalAmount(inv.getSubtotal().add(inv.getPenaltyAmount()).subtract(inv.getDiscountAmount()).add(adjustmentAmount));

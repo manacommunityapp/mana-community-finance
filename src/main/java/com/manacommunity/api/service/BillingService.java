@@ -1,5 +1,6 @@
 package com.manacommunity.api.service;
 
+import com.manacommunity.common.exception.UnauthorizedActionException;
 import com.manacommunity.common.user.model.AppUser;
 import com.manacommunity.common.model.Community;
 import com.manacommunity.api.model.Expense;
@@ -119,12 +120,18 @@ public class BillingService {
     }
 
     /**
-     * Marks an invoice as paid.
+     * Marks an invoice as paid, enforcing community ownership for non-SUPER_ADMIN callers.
      */
     @Transactional
-    public Invoice markAsPaid(Long invoiceId) {
+    public Invoice markAsPaid(Long invoiceId, Long communityId, boolean isSuperAdmin) {
         Invoice invoice = invoiceRepository.findById(invoiceId)
                 .orElseThrow(() -> new IllegalArgumentException("Invoice not found: " + invoiceId));
+        if (!isSuperAdmin) {
+            Long invoiceCommId = invoice.getCommunity() != null ? invoice.getCommunity().getId() : null;
+            if (communityId == null || !communityId.equals(invoiceCommId)) {
+                throw new UnauthorizedActionException("Access denied: invoice belongs to another community");
+            }
+        }
         invoice.setStatus("PAID");
         invoice.setPaidAt(LocalDateTime.now());
         return invoiceRepository.save(invoice);

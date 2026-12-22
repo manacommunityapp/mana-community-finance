@@ -27,22 +27,29 @@ public class InvoiceService {
     }
 
     @Transactional(readOnly = true)
-    public InvoiceResponse getInvoiceById(Long id) {
+    public InvoiceResponse getInvoiceById(Long id, Long communityId, boolean isSuperAdmin) {
         CfbosInvoice invoice = invoiceRepository.findById(id)
                 .orElseThrow(() -> new CfbosResourceNotFoundException("Invoice", id));
+        if (!isSuperAdmin && (communityId == null || !communityId.equals(invoice.getCommunityId()))) {
+            throw new com.manacommunity.common.exception.UnauthorizedActionException(
+                    "Access denied: invoice belongs to another community");
+        }
         return toResponse(invoice);
     }
 
     @Transactional(readOnly = true)
-    public List<InvoiceResponse> getInvoicesByResident(Long residentId) {
+    public List<InvoiceResponse> getInvoicesByResident(Long residentId, Long communityId, boolean isSuperAdmin) {
         return invoiceRepository.findByResidentId(residentId).stream()
+                .filter(inv -> isSuperAdmin || (communityId != null && communityId.equals(inv.getCommunityId())))
                 .map(this::toResponse).collect(Collectors.toList());
     }
 
     @Transactional(readOnly = true)
-    public List<InvoiceResponse> getAllInvoices() {
-        return invoiceRepository.findAll().stream()
-                .map(this::toResponse).collect(Collectors.toList());
+    public List<InvoiceResponse> getAllInvoices(Long communityId, boolean isSuperAdmin) {
+        List<CfbosInvoice> list = isSuperAdmin
+                ? invoiceRepository.findAll()
+                : (communityId != null ? invoiceRepository.findByCommunityId(communityId) : List.of());
+        return list.stream().map(this::toResponse).collect(Collectors.toList());
     }
 
     public InvoiceResponse toResponse(CfbosInvoice inv) {
