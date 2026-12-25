@@ -11,16 +11,16 @@ RUN mvn package -DskipTests -B -q
 FROM eclipse-temurin:17-jre-jammy
 WORKDIR /app
 
-RUN groupadd -r mana && useradd -r -g mana -d /app mana
-RUN chown -R mana:mana /app
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+RUN groupadd -r mana && useradd -r -g mana -d /app mana && chown -R mana:mana /app
 
 COPY --from=builder /build/target/*.jar app.jar
 
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-    CMD curl -f http://localhost:8083/actuator/health || exit 1
+    CMD curl -f http://localhost:8086/actuator/health || exit 1
 
 USER mana
-EXPOSE 8083
+EXPOSE 8086
 
 ENTRYPOINT ["java", \
     "-XX:+UseG1GC", \
