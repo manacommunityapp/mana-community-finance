@@ -58,5 +58,15 @@ public class FinanceCreditNoteController {
         service.delete(id);
         return ResponseEntity.noContent().build();
     }
+
+    @PostMapping("/{id}/apply")
+    public ResponseEntity<FinanceCreditNoteDto> apply(
+            @PathVariable Long id,
+            @RequestParam(required = false) Long invoiceId,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        permissionCheckService.requireAnyPermission(principal, VIEW_ADMIN);
+        Long communityId = principal != null ? principal.getCommunityId() : null;
+        return ResponseEntity.ok(service.applyToInvoice(id, invoiceId, communityId));
+    }
 }
 

@@ -25,6 +25,12 @@ public class JournalEntryService {
     }
 
     @Transactional(readOnly = true)
+    public Page<JournalEntryDto> list(Long communityId, LocalDate from, LocalDate to, Pageable pageable) {
+        return journalEntryRepository.findByFiscalYearCommunityIdAndEntryDateBetween(communityId, from, to, pageable)
+                .map(this::toDto);
+    }
+
+    @Transactional(readOnly = true)
     public JournalEntryDto getById(Long id) {
         JournalEntry entry = journalEntryRepository.findById(id)
                 .orElseThrow(() -> new CfbosResourceNotFoundException("JournalEntry", id));

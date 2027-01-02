@@ -25,6 +25,16 @@ public class FinanceInvoice {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(name = "community_id")
+    private Long communityId;
+
+    @Column(name = "fund_owner_type", nullable = false, length = 30)
+    @Builder.Default
+    private String fundOwnerType = "COMMUNITY";
+
+    @Column(name = "fund_owner_id")
+    private Long fundOwnerId;
+
     /** Human-readable code, e.g. INV/001. */
     @Column(length = 24)
     private String code;
@@ -63,6 +73,10 @@ public class FinanceInvoice {
     @Column(precision = 14, scale = 2) private BigDecimal tax;
     @Column(name = "other_charges", precision = 14, scale = 2) private BigDecimal otherCharges;
     @Column(name = "grand_total", precision = 14, scale = 2) private BigDecimal grandTotal;
+
+    @Column(name = "paid_amount", nullable = false, precision = 14, scale = 2)
+    @Builder.Default
+    private BigDecimal paidAmount = BigDecimal.ZERO;
 
     @ElementCollection
     @CollectionTable(name = "finance_invoice_line", joinColumns = @JoinColumn(name = "invoice_id"))

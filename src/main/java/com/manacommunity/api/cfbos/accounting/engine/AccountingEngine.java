@@ -6,11 +6,14 @@ import com.manacommunity.api.cfbos.accounting.enums.JournalEntryStatus;
 import com.manacommunity.api.cfbos.accounting.enums.JournalEntryType;
 import com.manacommunity.api.cfbos.accounting.repository.*;
 import com.manacommunity.api.cfbos.shared.enums.DocumentType;
+import com.manacommunity.api.cfbos.shared.enums.SourceModule;
 import com.manacommunity.api.cfbos.shared.exception.CfbosException;
 import com.manacommunity.api.cfbos.shared.exception.CfbosResourceNotFoundException;
 import com.manacommunity.api.cfbos.shared.exception.UnbalancedJournalEntryException;
 import com.manacommunity.api.cfbos.shared.sequence.service.DocumentSequenceService;
+import com.manacommunity.api.security.AccessRules;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,10 +21,13 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
 public class AccountingEngine {
+
+    private static final String REVERSAL_DOCUMENT = "JOURNAL_REVERSAL";
 
     private final JournalEntryRepository journalEntryRepository;
     private final JournalLineRepository journalLineRepository;
@@ -30,12 +36,42 @@ public class AccountingEngine {
     private final AccountingPeriodRepository accountingPeriodRepository;
     private final DocumentSequenceService documentSequenceService;
 
+    @Autowired(required = false)
+    private com.manacommunity.api.finance.service.AccountingFreezeChecker accountingFreezeChecker;
+
     @Transactional
     public JournalEntry createAndPostJournalEntry(JournalEntryRequest request) {
-        FiscalYear fy = fiscalYearRepository.findByIsCurrentTrue()
-                .orElseThrow(() -> new CfbosException("No active fiscal year found"));
+        if (request.getSourceModule() != null && request.getSourceDocumentType() != null
+                && request.getSourceDocumentId() != null) {
+            Optional<JournalEntry> existing = journalEntryRepository
+                    .findBySourceModuleAndSourceDocumentTypeAndSourceDocumentId(
+                            request.getSourceModule(),
+                            request.getSourceDocumentType(),
+                            request.getSourceDocumentId());
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+        }
+
+        FiscalYear fy;
+        if (request.getCommunityId() != null) {
+            fy = fiscalYearRepository.findByIsCurrentTrueAndCommunityId(request.getCommunityId())
+                    .or(() -> fiscalYearRepository.findByIsCurrentTrueAndCommunityIdIsNull())
+                    .orElseGet(() -> fiscalYearRepository.findByIsCurrentTrue()
+                            .orElseThrow(() -> new CfbosException("No active fiscal year found for community "
+                                    + request.getCommunityId())));
+        } else {
+            fy = fiscalYearRepository.findByIsCurrentTrueAndCommunityIdIsNull()
+                    .or(fiscalYearRepository::findByIsCurrentTrue)
+                    .orElseThrow(() -> new CfbosException("No active fiscal year found"));
+        }
 
         validateBalance(request.getLines());
+
+        Long effectiveCommunityId = request.getCommunityId() != null ? request.getCommunityId() : fy.getCommunityId();
+        if (accountingFreezeChecker != null && effectiveCommunityId != null && request.getEntryDate() != null) {
+            accountingFreezeChecker.assertNotFrozen(effectiveCommunityId, request.getEntryDate());
+        }
 
         AccountingPeriod period = accountingPeriodRepository
                 .findByFiscalYearAndDate(fy, request.getEntryDate())
@@ -70,9 +106,12 @@ public class AccountingEngine {
         BigDecimal totalCredit = BigDecimal.ZERO;
 
         for (JournalEntryRequest.LineRequest lineReq : request.getLines()) {
-            Account account = accountRepository.findByCode(lineReq.getAccountCode())
-                    .orElseThrow(() -> new CfbosResourceNotFoundException(
-                            "Account " + lineReq.getAccountCode(), 0L));
+            Account account = resolveAccount(request.getCommunityId(), lineReq.getAccountCode());
+
+            if (Boolean.TRUE.equals(account.getRequiresCostCenter()) && lineReq.getCostCenterId() == null) {
+                throw new CfbosException(
+                        "Account '" + account.getCode() + "' requires a cost centre but none was provided.");
+            }
 
             JournalLine line = JournalLine.builder()
                     .journalEntry(entry)
@@ -97,6 +136,18 @@ public class AccountingEngine {
         return journalEntryRepository.save(entry);
     }
 
+    private Account resolveAccount(Long communityId, String accountCode) {
+        if (communityId != null) {
+            Optional<Account> scoped = accountRepository.findByCommunityIdAndCode(communityId, accountCode);
+            if (scoped.isPresent()) {
+                return scoped.get();
+            }
+        }
+        return accountRepository.findByCommunityIdIsNullAndCode(accountCode)
+                .or(() -> accountRepository.findByCode(accountCode))
+                .orElseThrow(() -> new CfbosResourceNotFoundException("Account " + accountCode, 0L));
+    }
+
     @Transactional
     public JournalEntry postJournalEntry(Long journalEntryId) {
         JournalEntry entry = journalEntryRepository.findById(journalEntryId)
@@ -104,6 +155,13 @@ public class AccountingEngine {
 
         if (entry.getStatus() != JournalEntryStatus.DRAFT) {
             throw new CfbosException("Only DRAFT journal entries can be posted");
+        }
+        if (entry.getAccountingPeriod() != null && "CLOSED".equals(entry.getAccountingPeriod().getStatus())) {
+            throw new CfbosException("Accounting period is closed: " + entry.getAccountingPeriod().getName());
+        }
+        Long communityId = entry.getFiscalYear() != null ? entry.getFiscalYear().getCommunityId() : null;
+        if (accountingFreezeChecker != null && communityId != null && entry.getEntryDate() != null) {
+            accountingFreezeChecker.assertNotFrozen(communityId, entry.getEntryDate());
         }
 
         entry.setStatus(JournalEntryStatus.POSTED);
@@ -115,10 +173,15 @@ public class AccountingEngine {
     @Transactional
     public JournalEntry reverseJournalEntry(Long journalEntryId, String reason) {
         JournalEntry original = journalEntryRepository.findById(journalEntryId)
+                .filter(e -> e.getFiscalYear() == null || AccessRules.isCallersSociety(e.getFiscalYear().getCommunityId()))
                 .orElseThrow(() -> new CfbosResourceNotFoundException("JournalEntry", journalEntryId));
 
-        if (original.getStatus() != JournalEntryStatus.POSTED) {
+        boolean onlyMarked = original.getId() != null && original.getId().equals(original.getReversalOfId());
+        if (original.getStatus() != JournalEntryStatus.POSTED && !onlyMarked) {
             throw new CfbosException("Can only reverse POSTED journal entries");
+        }
+        if (original.getReversalOfId() != null && !onlyMarked) {
+            throw new CfbosException("This entry is itself a reversal. Post a new entry instead.");
         }
 
         List<JournalEntryRequest.LineRequest> reversedLines = original.getLines().stream()
@@ -127,15 +190,18 @@ public class AccountingEngine {
                         .debitAmount(line.getCreditAmount())
                         .creditAmount(line.getDebitAmount())
                         .narration("Reversal: " + (line.getNarration() != null ? line.getNarration() : ""))
+                        .costCenterId(line.getCostCenterId())
+                        .fundId(line.getFundId())
                         .build())
                 .toList();
 
         JournalEntryRequest reversalRequest = JournalEntryRequest.builder()
+                .communityId(original.getFiscalYear() != null ? original.getFiscalYear().getCommunityId() : null)
                 .entryDate(original.getEntryDate())
                 .narration("Reversal of " + original.getEntryNumber() + ": " + reason)
-                .sourceModule(original.getSourceModule())
-                .sourceDocumentType(original.getSourceDocumentType())
-                .sourceDocumentId(original.getSourceDocumentId())
+                .sourceModule(original.getSourceModule() != null ? original.getSourceModule() : SourceModule.MANUAL)
+                .sourceDocumentType(REVERSAL_DOCUMENT)
+                .sourceDocumentId(original.getId())
                 .lines(reversedLines)
                 .build();
 

@@ -7,10 +7,12 @@ import com.manacommunity.api.cfbos.treasury.dto.BankStatementUploadResponse;
 import com.manacommunity.api.cfbos.treasury.entity.BankStatementTransaction;
 import com.manacommunity.api.cfbos.treasury.enums.ReconciliationStatus;
 import com.manacommunity.api.cfbos.treasury.parser.Camt053BankStatementParser;
+import com.manacommunity.api.cfbos.treasury.parser.CsvBankStatementParser;
 import com.manacommunity.api.cfbos.treasury.parser.Mt940BankStatementParser;
 import com.manacommunity.api.cfbos.treasury.repository.BankStatementTransactionRepository;
 import com.manacommunity.common.model.Community;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -43,6 +45,9 @@ public class BankStatementReconciliationService {
     private final BankStatementTransactionRepository transactionRepository;
     private final CommunityPaymentTransactionRepository paymentRepository;
 
+    @Autowired(required = false)
+    private CsvBankStatementParser csvParser;
+
     @Transactional
     public BankStatementUploadResponse processStatement(String content, String filename, Community community) {
         List<BankStatementTransaction> parsed;
@@ -51,6 +56,18 @@ public class BankStatementReconciliationService {
         } else {
             parsed = mt940Parser.parse(content, community);
         }
+        return processParsedTransactions(parsed, community);
+    }
+
+    @Transactional
+    public BankStatementUploadResponse processCsv(String content, CsvBankStatementParser.Mapping mapping,
+                                                  Community community) {
+        CsvBankStatementParser parser = csvParser != null ? csvParser : new CsvBankStatementParser();
+        return processParsedTransactions(parser.parse(content, mapping, community), community);
+    }
+
+    private BankStatementUploadResponse processParsedTransactions(List<BankStatementTransaction> parsed,
+                                                               Community community) {
 
         Long communityId = community != null ? community.getId() : null;
         List<BankStatementTransaction> earlier = communityId != null

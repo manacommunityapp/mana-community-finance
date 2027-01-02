@@ -21,6 +21,9 @@ public class BudgetAllocation {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(name = "community_id")
+    private Long communityId;
+
     @Column(name = "financial_year", nullable = false, length = 20)
     private String financialYear;
 

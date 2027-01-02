@@ -28,6 +28,14 @@ public class ChartOfAccountsService {
     }
 
     @Transactional(readOnly = true)
+    public List<AccountTreeNodeDto> getAccountTree(Long communityId) {
+        List<Account> roots = communityId != null
+                ? accountRepository.findByCommunityIdAndParentAccountIsNullAndIsActiveTrue(communityId)
+                : accountRepository.findByParentAccountIsNullAndIsActiveTrue();
+        return roots.stream().map(this::buildTreeNode).toList();
+    }
+
+    @Transactional(readOnly = true)
     public AccountDto getAccount(Long id) {
         Account account = accountRepository.findById(id)
                 .orElseThrow(() -> new CfbosResourceNotFoundException("Account", id));
@@ -42,6 +50,11 @@ public class ChartOfAccountsService {
 
     @Transactional
     public AccountDto createAccount(AccountDto dto) {
+        return createAccount(dto, null);
+    }
+
+    @Transactional
+    public AccountDto createAccount(AccountDto dto, Long communityId) {
         Account parent = dto.getParentAccountId() != null
                 ? accountRepository.findById(dto.getParentAccountId()).orElse(null)
                 : null;
@@ -57,6 +70,7 @@ public class ChartOfAccountsService {
         }
 
         Account account = Account.builder()
+                .communityId(communityId)
                 .code(dto.getCode())
                 .name(dto.getName())
                 .accountType(dto.getAccountType())

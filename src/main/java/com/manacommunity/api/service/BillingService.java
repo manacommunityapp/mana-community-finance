@@ -119,6 +119,11 @@ public class BillingService {
         return CompletableFuture.completedFuture(generated);
     }
 
+    @Transactional
+    public Invoice markAsPaid(Long invoiceId, Long communityId) {
+        return markAsPaid(invoiceId, communityId, false);
+    }
+
     /**
      * Marks an invoice as paid, enforcing community ownership for non-SUPER_ADMIN callers.
      */

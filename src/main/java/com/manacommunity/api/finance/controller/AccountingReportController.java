@@ -45,7 +45,7 @@ public class AccountingReportController {
         return ResponseEntity.ok(reportService.generateAgingReport(communityId, asOf));
     }
 
-    @GetMapping("/cash-flow")
+    @GetMapping("/cash-flow-summary")
     public ResponseEntity<CashFlowSummaryDto> getCashFlow(
             @RequestParam Long communityId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,

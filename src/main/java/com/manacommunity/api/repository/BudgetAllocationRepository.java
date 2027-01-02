@@ -13,5 +13,6 @@ public interface BudgetAllocationRepository extends JpaRepository<BudgetAllocati
     Optional<BudgetAllocation> findByFinancialYearAndCategory(String financialYear, ExpenseCategory category);
     List<BudgetAllocation> findByFinancialYear(String financialYear);
     List<BudgetAllocation> findByFinancialYearOrderByCategoryAsc(String financialYear);
+    List<BudgetAllocation> findByCommunityIdAndFinancialYearOrderByCategoryAsc(Long communityId, String financialYear);
 }
 

@@ -1,12 +1,16 @@
 package com.manacommunity.api.cfbos.treasury.controller;
 
 import com.manacommunity.api.cfbos.treasury.dto.BankStatementUploadResponse;
+import com.manacommunity.api.cfbos.treasury.entity.BankStatementMapping;
 import com.manacommunity.api.cfbos.treasury.entity.BankStatementTransaction;
+import com.manacommunity.api.cfbos.treasury.parser.CsvBankStatementParser;
+import com.manacommunity.api.cfbos.treasury.repository.BankStatementMappingRepository;
 import com.manacommunity.api.cfbos.treasury.service.BankStatementReconciliationService;
+import com.manacommunity.api.user.service.LoggedInUserService;
 import com.manacommunity.common.user.model.AppUser;
 import com.manacommunity.common.user.security.UserPrincipal;
-import com.manacommunity.api.user.service.LoggedInUserService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -24,6 +28,12 @@ public class BankReconciliationController {
     private final BankStatementReconciliationService reconciliationService;
     private final LoggedInUserService loggedInUserService;
 
+    @Autowired(required = false)
+    private CsvBankStatementParser csvParser;
+
+    @Autowired(required = false)
+    private BankStatementMappingRepository mappings;
+
     @PostMapping("/upload")
     @PreAuthorize("hasAuthority('Manage Treasury') or hasAuthority('Admin')")
     public ResponseEntity<BankStatementUploadResponse> uploadStatement(
@@ -33,6 +43,51 @@ public class BankReconciliationController {
         String content = new String(file.getBytes(), StandardCharsets.UTF_8);
         String filename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "statement.txt";
         return ResponseEntity.ok(reconciliationService.processStatement(content, filename, user.getCommunity()));
+    }
+
+    @PostMapping("/csv/preview")
+    @PreAuthorize("hasAuthority('Manage Treasury') or hasAuthority('Admin')")
+    public ResponseEntity<CsvBankStatementParser.Preview> previewCsv(
+            @RequestParam("file") MultipartFile file) throws Exception {
+        CsvBankStatementParser parser = csvParser != null ? csvParser : new CsvBankStatementParser();
+        return ResponseEntity.ok(parser.preview(new String(file.getBytes(), StandardCharsets.UTF_8)));
+    }
+
+    @PostMapping("/csv/upload")
+    @PreAuthorize("hasAuthority('Manage Treasury') or hasAuthority('Admin')")
+    public ResponseEntity<BankStatementUploadResponse> uploadCsv(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam("dateColumn") String dateColumn,
+            @RequestParam(value = "descriptionColumn", required = false) String descriptionColumn,
+            @RequestParam(value = "referenceColumn", required = false) String referenceColumn,
+            @RequestParam(value = "debitColumn", required = false) String debitColumn,
+            @RequestParam(value = "creditColumn", required = false) String creditColumn,
+            @RequestParam(value = "amountColumn", required = false) String amountColumn,
+            @RequestParam(value = "dateFormat", required = false) String dateFormat,
+            @AuthenticationPrincipal UserPrincipal principal) throws Exception {
+        AppUser user = loggedInUserService.resolve(principal);
+        var mapping = new CsvBankStatementParser.Mapping(
+                dateColumn, descriptionColumn, referenceColumn, debitColumn, creditColumn, amountColumn, dateFormat);
+        BankStatementUploadResponse result = reconciliationService.processCsv(
+                new String(file.getBytes(), StandardCharsets.UTF_8), mapping, user.getCommunity());
+        if (user.getCommunity() != null && mappings != null) {
+            mappings.save(BankStatementMapping.builder()
+                    .communityId(user.getCommunity().getId()).dateColumn(dateColumn).descriptionColumn(descriptionColumn)
+                    .referenceColumn(referenceColumn).debitColumn(debitColumn).creditColumn(creditColumn)
+                    .amountColumn(amountColumn).dateFormat(dateFormat).build());
+        }
+        return ResponseEntity.ok(result);
+    }
+
+    @GetMapping("/csv/mapping")
+    @PreAuthorize("hasAuthority('Manage Treasury') or hasAuthority('Admin')")
+    public ResponseEntity<BankStatementMapping> savedMapping(
+            @AuthenticationPrincipal UserPrincipal principal) {
+        AppUser user = loggedInUserService.resolve(principal);
+        if (user.getCommunity() == null || mappings == null) return ResponseEntity.noContent().build();
+        return mappings.findById(user.getCommunity().getId())
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
     @GetMapping("/unmatched")

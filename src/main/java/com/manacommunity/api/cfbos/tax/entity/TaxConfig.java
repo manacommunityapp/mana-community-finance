@@ -16,6 +16,9 @@ public class TaxConfig {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(name = "community_id")
+    private Long communityId;
+
     @Column(name = "community_gstin", length = 15)
     private String communityGstin;
 

@@ -1,17 +1,32 @@
 package com.manacommunity.api.cfbos.accounting.service;
 
 import com.manacommunity.api.cfbos.accounting.dto.FiscalYearDto;
+import com.manacommunity.api.cfbos.accounting.dto.TrialBalanceDto;
+import com.manacommunity.api.cfbos.accounting.entity.Account;
 import com.manacommunity.api.cfbos.accounting.entity.AccountingPeriod;
 import com.manacommunity.api.cfbos.accounting.entity.FiscalYear;
+import com.manacommunity.api.cfbos.accounting.enums.AccountType;
+import com.manacommunity.api.cfbos.accounting.repository.AccountRepository;
 import com.manacommunity.api.cfbos.accounting.repository.AccountingPeriodRepository;
 import com.manacommunity.api.cfbos.accounting.repository.FiscalYearRepository;
+import com.manacommunity.api.cfbos.shared.exception.CfbosException;
 import com.manacommunity.api.cfbos.shared.exception.CfbosResourceNotFoundException;
+import com.manacommunity.api.security.AccessRules;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+import java.sql.Date;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -20,14 +35,42 @@ public class FiscalYearService {
     private final FiscalYearRepository fiscalYearRepository;
     private final AccountingPeriodRepository accountingPeriodRepository;
 
+    @Autowired(required = false)
+    private AccountRepository accountRepository;
+
+    @Autowired(required = false)
+    private TrialBalanceService trialBalanceService;
+
+    @Autowired(required = false)
+    private ObjectProvider<JdbcTemplate> jdbcTemplateProvider;
+
     @Transactional(readOnly = true)
     public List<FiscalYearDto> getAll() {
         return fiscalYearRepository.findAll().stream().map(this::toDto).toList();
     }
 
+    @Transactional(readOnly = true)
+    public List<FiscalYearDto> getAll(Long communityId) {
+        return communityId == null
+                ? getAll()
+                : fiscalYearRepository.findByCommunityIdOrderByStartDateDesc(communityId).stream().map(this::toDto).toList();
+    }
+
     @Transactional
     public FiscalYearDto create(FiscalYearDto dto) {
+        return create(dto, null);
+    }
+
+    @Transactional
+    public FiscalYearDto create(FiscalYearDto dto, Long communityId) {
+        if (Boolean.TRUE.equals(dto.getIsCurrent())) {
+            currentYearOf(communityId).ifPresent(previous -> {
+                previous.setIsCurrent(false);
+                fiscalYearRepository.save(previous);
+            });
+        }
         FiscalYear fy = FiscalYear.builder()
+                .communityId(communityId)
                 .name(dto.getName())
                 .startDate(dto.getStartDate())
                 .endDate(dto.getEndDate())
@@ -54,6 +97,130 @@ public class FiscalYearService {
         }
 
         return toDto(fy);
+    }
+
+    private Optional<FiscalYear> currentYearOf(Long communityId) {
+        return communityId != null
+                ? fiscalYearRepository.findByIsCurrentTrueAndCommunityId(communityId)
+                : fiscalYearRepository.findByIsCurrentTrueAndCommunityIdIsNull()
+                        .or(fiscalYearRepository::findByIsCurrentTrue);
+    }
+
+    @Transactional
+    public Map<String, Object> closeFiscalYearAndRollover(Long fiscalYearId, Long closedByUserId) {
+        FiscalYear fy = fiscalYearRepository.findById(fiscalYearId)
+                .filter(year -> AccessRules.isCallersSociety(year.getCommunityId()))
+                .orElseThrow(() -> new CfbosResourceNotFoundException("FiscalYear", fiscalYearId));
+        if ("CLOSED".equalsIgnoreCase(fy.getStatus())) {
+            throw new CfbosException("Fiscal year already closed: " + fy.getName());
+        }
+
+        List<AccountingPeriod> periods = accountingPeriodRepository.findByFiscalYearOrderByPeriodNumber(fy);
+        LocalDateTime now = LocalDateTime.now();
+        for (AccountingPeriod period : periods) {
+            if (!"CLOSED".equalsIgnoreCase(period.getStatus())) {
+                period.setStatus("CLOSED");
+                period.setClosedBy(closedByUserId);
+                period.setClosedAt(now);
+                accountingPeriodRepository.save(period);
+            }
+        }
+
+        BigDecimal netSurplus = BigDecimal.ZERO;
+        if (trialBalanceService != null && accountRepository != null) {
+            TrialBalanceDto tb = trialBalanceService.generate(fiscalYearId);
+            BigDecimal income = BigDecimal.ZERO;
+            BigDecimal expense = BigDecimal.ZERO;
+            for (TrialBalanceDto.TrialBalanceLine line : tb.getLines()) {
+                if (AccountType.INCOME.name().equals(line.getAccountType())) {
+                    income = income.add(line.getCreditBalance().subtract(line.getDebitBalance()));
+                } else if (AccountType.EXPENSE.name().equals(line.getAccountType())) {
+                    expense = expense.add(line.getDebitBalance().subtract(line.getCreditBalance()));
+                }
+            }
+            netSurplus = income.subtract(expense);
+
+            Long commId = fy.getCommunityId();
+            List<Account> bsAccounts = commId != null
+                    ? accountRepository.findByCommunityIdAndIsActiveTrue(commId)
+                    : accountRepository.findByIsActiveTrue();
+            for (TrialBalanceDto.TrialBalanceLine line : tb.getLines()) {
+                Account acct = bsAccounts.stream()
+                        .filter(a -> line.getAccountCode().equals(a.getCode()))
+                        .findFirst().orElse(null);
+                if (acct == null) continue;
+                if (acct.getAccountType() == AccountType.ASSET) {
+                    acct.setOpeningBalance(line.getDebitBalance().subtract(line.getCreditBalance()));
+                    accountRepository.save(acct);
+                } else if (acct.getAccountType() == AccountType.LIABILITY || acct.getAccountType() == AccountType.EQUITY) {
+                    acct.setOpeningBalance(line.getCreditBalance().subtract(line.getDebitBalance()));
+                    accountRepository.save(acct);
+                }
+            }
+            if (netSurplus.compareTo(BigDecimal.ZERO) != 0) {
+                Account retainedEarnings = bsAccounts.stream()
+                        .filter(a -> a.getAccountType() == AccountType.EQUITY)
+                        .findFirst().orElse(null);
+                if (retainedEarnings != null) {
+                    retainedEarnings.setOpeningBalance(retainedEarnings.getOpeningBalance().add(netSurplus));
+                    accountRepository.save(retainedEarnings);
+                }
+            }
+        }
+
+        fy.setStatus("CLOSED");
+        fy.setIsCurrent(false);
+        fy.setClosedBy(closedByUserId);
+        fy.setClosedAt(now);
+        fiscalYearRepository.save(fy);
+
+        if (jdbcTemplateProvider != null && fy.getCommunityId() != null) {
+            JdbcTemplate jdbc = jdbcTemplateProvider.getIfAvailable();
+            if (jdbc != null) {
+                try {
+                    Date existing = jdbc.query(
+                            "SELECT accounting_freeze_date FROM community_settings WHERE community_id = ? LIMIT 1",
+                            rs -> rs.next() ? rs.getDate(1) : null,
+                            fy.getCommunityId());
+                    if (existing == null || existing.toLocalDate().isBefore(fy.getEndDate())) {
+                        jdbc.update(
+                                "UPDATE community_settings SET accounting_freeze_date = ?, accounting_freeze_note = ? WHERE community_id = ?",
+                                Date.valueOf(fy.getEndDate()),
+                                "Auto-frozen on fiscal year close: " + fy.getName(),
+                                fy.getCommunityId());
+                    }
+                } catch (DataAccessException ignored) {
+                }
+            }
+        }
+
+        LocalDate nextStart = fy.getEndDate().plusDays(1);
+        LocalDate nextEnd = nextStart.plusYears(1).minusDays(1);
+        String nextName = "FY " + nextStart.getYear() + "-" + String.valueOf(nextEnd.getYear()).substring(2);
+        FiscalYear nextFy = (fy.getCommunityId() != null
+                ? fiscalYearRepository.findByCommunityIdAndName(fy.getCommunityId(), nextName)
+                : fiscalYearRepository.findByName(nextName))
+                .orElseGet(() -> {
+                    FiscalYear created = FiscalYear.builder()
+                            .communityId(fy.getCommunityId())
+                            .name(nextName)
+                            .startDate(nextStart)
+                            .endDate(nextEnd)
+                            .status("OPEN")
+                            .isCurrent(true)
+                            .build();
+                    FiscalYearDto dto = create(toDto(created), fy.getCommunityId());
+                    return fiscalYearRepository.findById(dto.getId()).orElse(created);
+                });
+
+        return Map.of(
+                "closedFiscalYearId", fy.getId(),
+                "closedFiscalYearName", fy.getName(),
+                "netSurplusTransferredToEquity", netSurplus,
+                "nextFiscalYearId", nextFy.getId() != null ? nextFy.getId() : 0L,
+                "nextFiscalYearName", nextFy.getName(),
+                "periodsClosed", periods.size()
+        );
     }
 
     @Transactional(readOnly = true)

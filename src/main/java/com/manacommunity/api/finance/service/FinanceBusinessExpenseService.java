@@ -1,5 +1,7 @@
 package com.manacommunity.api.finance.service;
 
+import com.manacommunity.api.cfbos.shared.enums.ApprovalState;
+import com.manacommunity.common.exception.InvalidInputException;
 import com.manacommunity.common.exception.ResourceNotFoundException;
 import com.manacommunity.api.finance.dto.FinanceBusinessExpenseDto;
 import com.manacommunity.api.finance.entity.FinanceBusinessExpense;
@@ -93,6 +95,20 @@ public class FinanceBusinessExpenseService {
     public void delete(Long id) {
         if (!repo.existsById(id)) throw new ResourceNotFoundException("FinanceBusinessExpense", id);
         repo.deleteById(id);
+    }
+
+    @Transactional
+    public FinanceBusinessExpenseDto decide(Long id, ApprovalState decision, String reason) {
+        FinanceBusinessExpense doc = require(id);
+        if (decision == ApprovalState.REJECTED) {
+            if (reason == null || reason.isBlank()) {
+                throw new InvalidInputException("Please give a reason for rejecting this expense.");
+            }
+            doc.setStatus("Rejected");
+        } else if (decision == ApprovalState.APPROVED) {
+            doc.setStatus("Approved");
+        }
+        return toDto(repo.save(doc));
     }
 
     // ── Mapping ──────────────────────────────────────────────────────────────

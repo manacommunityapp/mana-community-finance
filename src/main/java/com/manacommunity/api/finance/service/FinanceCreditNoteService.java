@@ -1,16 +1,26 @@
 package com.manacommunity.api.finance.service;
 
+import com.manacommunity.api.cfbos.accounting.dto.FinancialPostingCommand;
+import com.manacommunity.api.cfbos.accounting.event.FinancialPostingEvent;
+import com.manacommunity.api.cfbos.shared.enums.SourceModule;
+import com.manacommunity.api.finance.entity.FinanceInvoice;
+import com.manacommunity.api.finance.repository.FinanceInvoiceRepository;
+import com.manacommunity.api.model.Invoice;
+import com.manacommunity.api.repository.InvoiceRepository;
 import com.manacommunity.common.exception.ResourceNotFoundException;
 import com.manacommunity.api.finance.dto.FinanceCreditNoteDto;
 import com.manacommunity.api.finance.entity.FinanceCreditNote;
 import com.manacommunity.api.finance.entity.FinanceLineItem;
 import com.manacommunity.api.finance.repository.FinanceCreditNoteRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -22,6 +32,18 @@ public class FinanceCreditNoteService {
     private static final String CODE_PREFIX = "CN";
 
     private final FinanceCreditNoteRepository repo;
+
+    @Autowired(required = false)
+    private FinanceInvoiceRepository financeInvoiceRepository;
+
+    @Autowired(required = false)
+    private InvoiceRepository invoiceRepository;
+
+    @Autowired(required = false)
+    private AccountingFreezeChecker accountingFreezeChecker;
+
+    @Autowired(required = false)
+    private ApplicationEventPublisher eventPublisher;
 
     @Transactional(readOnly = true)
     public List<FinanceCreditNoteDto> getAll(String status) {
@@ -93,6 +115,70 @@ public class FinanceCreditNoteService {
     public void delete(Long id) {
         if (!repo.existsById(id)) throw new ResourceNotFoundException("FinanceCreditNote", id);
         repo.deleteById(id);
+    }
+
+    @Transactional
+    public FinanceCreditNoteDto applyToInvoice(Long creditNoteId, Long invoiceId, Long communityId) {
+        FinanceCreditNote cn = require(creditNoteId);
+        if (accountingFreezeChecker != null && communityId != null) {
+            accountingFreezeChecker.assertNotFrozen(communityId, LocalDate.now());
+        }
+        BigDecimal creditAmount = cn.getGrandTotal() != null ? cn.getGrandTotal() : BigDecimal.ZERO;
+        if (creditAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Credit note grandTotal must be positive.");
+        }
+
+        boolean adjusted = false;
+        if (financeInvoiceRepository != null && invoiceId != null) {
+            var optFi = financeInvoiceRepository.findById(invoiceId);
+            if (optFi.isPresent()) {
+                FinanceInvoice fi = optFi.get();
+                BigDecimal current = fi.getGrandTotal() != null ? fi.getGrandTotal() : BigDecimal.ZERO;
+                BigDecimal updatedTotal = current.subtract(creditAmount).max(BigDecimal.ZERO);
+                fi.setGrandTotal(updatedTotal);
+                if (updatedTotal.compareTo(BigDecimal.ZERO) == 0) {
+                    fi.setStatus("Paid");
+                }
+                financeInvoiceRepository.save(fi);
+                adjusted = true;
+            }
+        }
+        if (!adjusted && invoiceRepository != null && invoiceId != null) {
+            Invoice inv = communityId != null
+                    ? invoiceRepository.findByIdAndCommunityId(invoiceId, communityId)
+                            .orElseThrow(() -> new ResourceNotFoundException("Invoice", invoiceId))
+                    : invoiceRepository.findById(invoiceId)
+                            .orElseThrow(() -> new ResourceNotFoundException("Invoice", invoiceId));
+            BigDecimal current = inv.getTotalAmount() != null ? inv.getTotalAmount() : BigDecimal.ZERO;
+            BigDecimal updatedTotal = current.subtract(creditAmount).max(BigDecimal.ZERO);
+            inv.setTotalAmount(updatedTotal);
+            if (updatedTotal.compareTo(BigDecimal.ZERO) == 0) {
+                inv.setStatus("PAID");
+                inv.setPaidAt(LocalDateTime.now());
+            }
+            invoiceRepository.save(inv);
+            adjusted = true;
+        }
+        if (!adjusted && invoiceId != null) {
+            throw new ResourceNotFoundException("Invoice", invoiceId);
+        }
+
+        cn.setStatus("Applied");
+        FinanceCreditNote saved = repo.save(cn);
+        if (eventPublisher != null && saved.getId() != null && communityId != null) {
+            LocalDate entryDate = saved.getDocDate() != null ? saved.getDocDate() : LocalDate.now();
+            eventPublisher.publishEvent(new FinancialPostingEvent(FinancialPostingCommand.builder()
+                    .communityId(communityId)
+                    .sourceModule(SourceModule.BILLING)
+                    .sourceDocumentType("FINANCE_CREDIT_NOTE")
+                    .sourceDocumentId(saved.getId())
+                    .postingType(FinancialPostingCommand.PostingType.RECEIVABLE_CREDIT_NOTE)
+                    .baseAmount(saved.getGrandTotal())
+                    .entryDate(entryDate)
+                    .narration("Credit Note " + saved.getCode() + " adjustment")
+                    .build()));
+        }
+        return toDto(saved);
     }
 
     // ── Mapping ──────────────────────────────────────────────────────────────
